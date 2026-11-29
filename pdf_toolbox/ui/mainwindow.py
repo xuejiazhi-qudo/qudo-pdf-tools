@@ -63,6 +63,7 @@ class MainWindow(QMainWindow):
 
         self.view = PdfView(self.doc, self)
         self.view.fileDropped.connect(self.open_file)
+        self.view.aiChatRequested.connect(self.open_ai_assistant)
         self.setCentralWidget(self.view)
 
         self.thumbs = ThumbnailPanel(self.doc, self)
@@ -82,6 +83,17 @@ class MainWindow(QMainWindow):
         dock.setObjectName("navDock")
         self.addDockWidget(Qt.LeftDockWidgetArea, dock)
         self._thumb_dock = dock
+
+        from .dialogs.ai_assistant import AIAssistantPanel
+
+        self.ai_panel = AIAssistantPanel(self, self.doc)
+        self.ai_dock = QDockWidget(i18n.translate("AI 对话"), self)
+        self.ai_dock.setObjectName("aiChatDock")
+        self.ai_dock.setFeatures(QDockWidget.DockWidgetClosable | QDockWidget.DockWidgetMovable)
+        self.ai_dock.setWidget(self.ai_panel)
+        self.addDockWidget(Qt.RightDockWidgetArea, self.ai_dock)
+        self.ai_dock.hide()
+        self.resizeDocks([self.ai_dock], [390], Qt.Horizontal)
 
         self.outline.gotoPage.connect(self.view.goto_page)
         self.history.openRequested.connect(self._open_path)
@@ -135,6 +147,8 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self._thumb_dock.toggleViewAction())
 
         tools_menu = mb.addMenu("工具(&T)")
+        tools_menu.addAction(icons.icon("ai_chat"), "AI 对话", self.open_ai_assistant)
+        tools_menu.addSeparator()
         for group in reg.GROUP_ORDER:
             sub = tools_menu.addMenu(group)
             for tool in reg.TOOLS:
@@ -148,9 +162,26 @@ class MainWindow(QMainWindow):
         help_menu.addAction(icons.icon("outline"), "设置", self.open_settings)
         help_menu.addAction("关于", self.about)
 
+    def open_ai_assistant(self) -> None:
+        if not self.doc.is_open:
+            QMessageBox.information(
+                self, i18n.translate("AI 对话"), i18n.translate("请先打开一个 PDF 文件。")
+            )
+            return
+        self.ai_dock.show()
+        self.ai_dock.raise_()
+
     def open_settings(self) -> None:
         dialog = i18n.SettingsDialog(self, on_changed=self._apply_language)
         dialog.exec()
+        self.ai_panel.refresh_models()
+
+    def open_ai_settings(self) -> None:
+        dialog = i18n.SettingsDialog(
+            self, on_changed=self._apply_language, focus_ai=True
+        )
+        dialog.exec()
+        self.ai_panel.refresh_models()
 
     def _apply_language(self) -> None:
         i18n.retranslate_widget(self)
@@ -196,6 +227,9 @@ class MainWindow(QMainWindow):
         spacer = QWidget(tb)
         spacer.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
         tb.addWidget(spacer)
+        tb.addAction(
+            icons.icon("settings"), "AI 设置", self.open_ai_settings
+        ).setToolTip("配置大模型服务地址、API 密钥和模型名称")
         tb.addAction(
             icons.icon("website"), "www.qudo.cc",
             lambda: QDesktopServices.openUrl(QUrl("https://www.qudo.cc")),

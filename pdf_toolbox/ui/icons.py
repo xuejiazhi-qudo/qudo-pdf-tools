@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Callable, Dict, Optional
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -240,6 +241,28 @@ def _metadata(p: QPainter) -> None:
     _circle(p, 9, 9, 1.5)
 
 
+def _settings(p: QPainter) -> None:
+    _circle(p, 12, 12, 7.2)
+    _circle(p, 12, 12, 2.8)
+    for angle in range(0, 360, 45):
+        radians = math.radians(angle)
+        _line(
+            p,
+            12 + math.cos(radians) * 8.2,
+            12 + math.sin(radians) * 8.2,
+            12 + math.cos(radians) * 10,
+            12 + math.sin(radians) * 10,
+        )
+
+
+def _ai_chat(p: QPainter) -> None:
+    p.drawRoundedRect(QRectF(3.5, 4, 17, 13), 3, 3)
+    _poly(p, [(7, 17), (6, 21), (11, 17)])
+    _circle(p, 8, 10.5, 0.7)
+    _circle(p, 12, 10.5, 0.7)
+    _circle(p, 16, 10.5, 0.7)
+
+
 def _word(p: QPainter) -> None:
     _poly(p, [(5, 3), (15, 3), (19, 7), (19, 21), (5, 21)], closed=True)
     _line(p, 15, 3, 15, 7)
@@ -429,6 +452,8 @@ GLYPHS: Dict[str, Callable[[QPainter], None]] = {
     "extract_text": _extract_text,
     "extract_images": _extract_images,
     "metadata": _metadata,
+    "settings": _settings,
+    "ai_chat": _ai_chat,
     "watermark": _watermark,
     "seal": _seal,
     "page_numbers": _page_numbers,

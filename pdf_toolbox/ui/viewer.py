@@ -18,9 +18,10 @@ from PySide6.QtGui import (
     QTransform,
     QWheelEvent,
 )
-from PySide6.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsView
+from PySide6.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsView, QPushButton
 
 from ..core.doc import PdfDoc
+from . import icons, i18n
 
 PAGE_GAP = 18.0
 SHADOW = QColor(0, 0, 0, 90)
@@ -161,6 +162,7 @@ class PdfView(QGraphicsView):
     pageClicked = Signal(int, QPointF)          # 页索引 + 页内坐标（点）
     pageDoubleClicked = Signal(int, QPointF)
     fileDropped = Signal(str)
+    aiChatRequested = Signal()
 
     MIN_ZOOM = 0.1
     MAX_ZOOM = 8.0
@@ -187,6 +189,18 @@ class PdfView(QGraphicsView):
         self.setFrameShape(QGraphicsView.NoFrame)
         self.setAcceptDrops(True)
         self.viewport().setAcceptDrops(True)
+
+        self.ai_chat_button = QPushButton(i18n.translate("AI 对话"), self.viewport())
+        self.ai_chat_button.setIcon(icons.icon("ai_chat", 18))
+        self.ai_chat_button.setCursor(Qt.PointingHandCursor)
+        self.ai_chat_button.setStyleSheet(
+            "QPushButton { background: #246fd1; color: white; border: 0; "
+            "border-radius: 6px; padding: 8px 13px; font-weight: 600; }"
+            "QPushButton:hover { background: #185eb8; }"
+            "QPushButton:pressed { background: #124b96; }"
+        )
+        self.ai_chat_button.clicked.connect(self.aiChatRequested.emit)
+        self.ai_chat_button.adjustSize()
 
         self._render_thread = RenderThread(doc, self)
         self._render_thread.pageReady.connect(self._on_page_ready)
@@ -313,6 +327,11 @@ class PdfView(QGraphicsView):
 
     def resizeEvent(self, event) -> None:  # noqa: N802
         super().resizeEvent(event)
+        self.ai_chat_button.adjustSize()
+        self.ai_chat_button.move(
+            max(12, self.viewport().width() - self.ai_chat_button.width() - 18), 16
+        )
+        self.ai_chat_button.raise_()
         self._request_visible()
 
     def _on_scroll(self, _value: int) -> None:

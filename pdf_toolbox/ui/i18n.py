@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, QTimer
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -21,10 +21,12 @@ from PySide6.QtWidgets import (
     QDockWidget,
     QFormLayout,
     QGroupBox,
+    QHBoxLayout,
     QLabel,
     QLineEdit,
     QMenu,
     QMenuBar,
+    QMessageBox,
     QPushButton,
     QRadioButton,
     QTabWidget,
@@ -76,6 +78,53 @@ ZH2EN: Dict[str, str] = {
     "帮助(&H)": "&Help",
     "关于": "About",
     "设置": "Settings",
+    "AI 设置": "AI Settings",
+    "配置大模型服务地址、API 密钥和模型名称":
+        "Configure the model service URL, API key, and model name",
+    "AI 阅读当前 PDF": "AI assistant for this PDF",
+    "AI 阅读 PDF": "AI PDF assistant",
+    "AI 对话": "AI Chat",
+    "模型": "Model",
+    "模型设置": "Model settings",
+    "模型配置": "Model profiles",
+    "配置名称": "Profile name",
+    "新建模型": "New model",
+    "删除模型": "Delete model",
+    "至少保留一个模型配置。": "At least one model profile must remain.",
+    "你": "You",
+    "发送": "Send",
+    "输入问题，可连续追问当前 PDF": "Ask about this PDF and continue the conversation",
+    "输入问题，Enter 发送；Shift+Enter 换行": "Ask about this PDF (Enter to send, Shift+Enter for a new line)",
+    "关于当前 PDF 的问题和 AI 回复会显示在这里": "Your questions about this PDF and the AI responses will appear here",
+    "等待模型回复…": "Waiting for the model…",
+    "回复已完成。": "Response complete.",
+    "请求失败": "Request failed",
+    "大模型（OpenAI 兼容接口）": "LLM (OpenAI-compatible API)",
+    "API 地址": "API URL",
+    "API 密钥": "API key",
+    "模型名称": "Model name",
+    "密钥保存在本机应用设置中。请求时会将 PDF 提取文本发送给该服务。":
+        "The key is stored in this computer's app settings. Extracted PDF text is sent to this service when requested.",
+    "本功能会提取当前 PDF 的文本并发送到你配置的模型服务。扫描件或图片中的文字可能无法识别。":
+        "This feature sends extracted text from the current PDF to your configured model service. Scanned pages may not be readable.",
+    "我了解发送问题时会将 PDF 提取文本发送给所配置的模型服务":
+        "I understand that extracted PDF text will be sent to the configured model service",
+    "输入问题，或点击“总结 PDF”生成全文摘要": "Ask a question, or click 'Summarize PDF'",
+    "总结 PDF": "Summarize PDF",
+    "提问": "Ask",
+    "模型回复会显示在这里": "The model's response will appear here",
+    "请先输入问题。": "Enter a question first.",
+    "需要确认": "Confirmation required",
+    "请先确认 PDF 文本将发送到你配置的模型服务。":
+        "Confirm that the PDF text will be sent to your configured model service.",
+    "读取 PDF 失败": "Failed to read PDF",
+    "没有可提取的文字": "No extractable text",
+    "这份 PDF 没有可提取的文字。图片扫描件暂不支持 AI 文字识别。":
+        "This PDF has no extractable text. AI OCR for scanned images is not supported yet.",
+    "正在请求模型": "Contacting model",
+    "请先打开一个 PDF 文件。": "Open a PDF file first.",
+    "请先在“帮助 → 设置”中填写模型服务地址、API 密钥和模型名称。":
+        "Set the model service URL, API key, and model name in Help > Settings first.",
     "主工具栏": "Main Toolbar",
     "上一页": "Previous",
     "下一页": "Next",
@@ -1167,33 +1216,136 @@ def retranslate_widget(root: QWidget) -> None:
 
 
 class SettingsDialog(QDialog):
-    def __init__(self, parent=None, on_changed=None) -> None:
+    def __init__(self, parent=None, on_changed=None, focus_ai=False) -> None:
         super().__init__(parent)
         self._on_changed = on_changed
-        self.setWindowTitle(translate("设置"))
-        self.setMinimumWidth(380)
+        self._focus_ai = focus_ai
+        self.setWindowTitle(translate("AI 设置" if focus_ai else "设置"))
+        self.setMinimumWidth(620)
 
         layout = QFormLayout(self)
-        label = QLabel(translate("语言"))
         self._lang = QComboBox()
         for code, name in LANGS:
             self._lang.addItem(name, code)
         idx = [c for c, _ in LANGS].index(get_lang())
         self._lang.setCurrentIndex(idx)
-        layout.addRow(label, self._lang)
-
         hint = QLabel(translate("界面语言（立即生效，已打开的对话框下次打开时更新）"))
         hint.setWordWrap(True)
-        layout.addRow(hint)
+        if not focus_ai:
+            layout.addRow(QLabel(translate("语言")), self._lang)
+            layout.addRow(hint)
+
+        from ..core.ai import load_ai_profiles
+
+        self._ai_profiles, selected_profile = load_ai_profiles()
+        self._active_profile_id = selected_profile
+        ai_group = QGroupBox(translate("大模型（OpenAI 兼容接口）"))
+        ai_form = QFormLayout(ai_group)
+        profile_row = QWidget()
+        profile_layout = QHBoxLayout(profile_row)
+        profile_layout.setContentsMargins(0, 0, 0, 0)
+        self._ai_profile_combo = QComboBox()
+        for profile in self._ai_profiles:
+            self._ai_profile_combo.addItem(profile.name, profile.profile_id)
+        self._ai_profile_combo.setCurrentIndex(
+            max(0, self._ai_profile_combo.findData(selected_profile))
+        )
+        self._ai_add_profile = QPushButton(translate("新建模型"))
+        self._ai_delete_profile = QPushButton(translate("删除模型"))
+        profile_layout.addWidget(self._ai_profile_combo, 1)
+        profile_layout.addWidget(self._ai_add_profile)
+        profile_layout.addWidget(self._ai_delete_profile)
+        ai_form.addRow(translate("模型配置"), profile_row)
+        self._ai_profile_name = QLineEdit()
+        self._ai_base_url = QLineEdit()
+        self._ai_base_url.setPlaceholderText("https://api.openai.com/v1")
+        self._ai_api_key = QLineEdit()
+        self._ai_api_key.setEchoMode(QLineEdit.Password)
+        self._ai_model = QLineEdit()
+        self._ai_model.setPlaceholderText("gpt-4o-mini")
+        ai_form.addRow(translate("配置名称"), self._ai_profile_name)
+        ai_form.addRow(translate("API 地址"), self._ai_base_url)
+        ai_form.addRow(translate("API 密钥"), self._ai_api_key)
+        ai_form.addRow(translate("模型名称"), self._ai_model)
+        ai_hint = QLabel(translate("密钥保存在本机应用设置中。请求时会将 PDF 提取文本发送给该服务。"))
+        ai_hint.setWordWrap(True)
+        ai_form.addRow(ai_hint)
+        self._ai_group = ai_group
+        layout.addRow(ai_group)
+        self._ai_profile_combo.currentIndexChanged.connect(self._on_ai_profile_changed)
+        self._ai_add_profile.clicked.connect(self._add_ai_profile)
+        self._ai_delete_profile.clicked.connect(self._delete_ai_profile)
+        self._load_ai_profile(selected_profile)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self._accept)
         buttons.rejected.connect(self.reject)
         layout.addRow(buttons)
         retranslate_widget(self)
+        if focus_ai:
+            QTimer.singleShot(0, self._ai_base_url.setFocus)
+
+    def _store_active_ai_profile(self) -> None:
+        profile = next(
+            (item for item in self._ai_profiles if item.profile_id == self._active_profile_id),
+            None,
+        )
+        if profile is None:
+            return
+        profile.name = self._ai_profile_name.text().strip() or "模型"
+        profile.base_url = self._ai_base_url.text().strip()
+        profile.api_key = self._ai_api_key.text().strip()
+        profile.model = self._ai_model.text().strip()
+        index = self._ai_profile_combo.findData(profile.profile_id)
+        if index >= 0:
+            self._ai_profile_combo.setItemText(index, profile.name)
+
+    def _load_ai_profile(self, profile_id) -> None:
+        profile = next((p for p in self._ai_profiles if p.profile_id == profile_id), None)
+        if profile is None:
+            return
+        self._active_profile_id = profile.profile_id
+        self._ai_profile_name.setText(profile.name)
+        self._ai_base_url.setText(profile.base_url)
+        self._ai_api_key.setText(profile.api_key)
+        self._ai_model.setText(profile.model)
+
+    def _on_ai_profile_changed(self, _index) -> None:
+        self._store_active_ai_profile()
+        self._load_ai_profile(self._ai_profile_combo.currentData())
+
+    def _add_ai_profile(self) -> None:
+        from ..core.ai import AIConfig
+        import uuid
+
+        self._store_active_ai_profile()
+        profile = AIConfig(
+            base_url="https://api.openai.com/v1",
+            api_key="",
+            model="gpt-4o-mini",
+            profile_id=uuid.uuid4().hex,
+            name=f"模型 {len(self._ai_profiles) + 1}",
+        )
+        self._ai_profiles.append(profile)
+        self._ai_profile_combo.addItem(profile.name, profile.profile_id)
+        self._ai_profile_combo.setCurrentIndex(self._ai_profile_combo.count() - 1)
+
+    def _delete_ai_profile(self) -> None:
+        if len(self._ai_profiles) <= 1:
+            QMessageBox.information(self, translate("模型配置"), translate("至少保留一个模型配置。"))
+            return
+        profile_id = self._ai_profile_combo.currentData()
+        self._ai_profiles = [p for p in self._ai_profiles if p.profile_id != profile_id]
+        index = self._ai_profile_combo.currentIndex()
+        self._ai_profile_combo.removeItem(index)
+        self._load_ai_profile(self._ai_profile_combo.currentData())
 
     def _accept(self) -> None:
+        from ..core.ai import save_ai_profiles
+
+        self._store_active_ai_profile()
         set_lang(self._lang.currentData())
+        save_ai_profiles(self._ai_profiles, self._active_profile_id)
         self.accept()
         if self._on_changed is not None:
             self._on_changed()
