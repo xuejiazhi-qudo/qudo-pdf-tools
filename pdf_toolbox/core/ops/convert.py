@@ -69,6 +69,22 @@ def _word_editable(
     pr: Progress,
 ) -> None:
     pr.report(10, "解析版面")
+    # pdf2docx does not reliably recognize answer cards whose cells are
+    # assembled from vector strokes. Route those pages through our native
+    # exporter, which can rebuild their regular grid as an editable table.
+    probe = _open(src_path, password)
+    try:
+        probe_pages = list(pages) if pages else list(range(probe.page_count))
+        has_answer_card = any(
+            0 <= i < probe.page_count and _detect_answer_card_grid(probe.load_page(i))
+            for i in probe_pages
+        )
+    finally:
+        probe.close()
+    if has_answer_card:
+        _word_editable_native(src_path, output, pages, password, pr)
+        return
+
     try:
         from pdf2docx import Converter
     except Exception:
@@ -147,6 +163,15 @@ def _word_editable_native(
             if not 0 <= i < doc.page_count:
                 continue
             page = doc.load_page(i)
+            answer_grid = _detect_answer_card_grid(page)
+            if answer_grid:
+                section = out.sections[-1]
+                section.page_width = Pt(page.rect.width)
+                section.page_height = Pt(page.rect.height)
+                section.left_margin = Pt(32)
+                section.right_margin = Pt(32)
+                section.top_margin = Pt(32)
+                section.bottom_margin = Pt(32)
 
             tables = []
             try:
@@ -171,7 +196,16 @@ def _word_editable_native(
                 (b["bbox"][1], b["bbox"][0], "image", b)
                 for b in image_blocks
             )
+            answer_table_done = False
             for _top, _left, kind, block in sorted(items, key=lambda item: item[:2]):
+                if answer_grid and not answer_table_done and _top >= answer_grid["top"] - 1:
+                    _add_answer_card_table(out, answer_grid["numbers"], page.rect.width)
+                    answer_table_done = True
+                if answer_grid and kind == "text":
+                    block_rect = pymupdf.Rect(block[:4])
+                    if block_rect.y0 >= answer_grid["top"] - 3 and block_rect.y1 <= answer_grid["bottom"] + 3:
+                        # The original number labels are recreated inside the table.
+                        continue
                 if kind == "image":
                     pix = pymupdf.Pixmap(block["image"])
                     if block.get("mask"):
@@ -209,6 +243,9 @@ def _word_editable_native(
                 if text:
                     out.add_paragraph(text)
 
+            if answer_grid and not answer_table_done:
+                _add_answer_card_table(out, answer_grid["numbers"], page.rect.width)
+
             for tb in tables:
                 if not tb["done"]:
                     rows = tb["rows"]
@@ -229,6 +266,136 @@ def _word_editable_native(
             ) from None
     finally:
         doc.close()
+
+
+def _detect_answer_card_grid(page: pymupdf.Page) -> Optional[Dict[str, Any]]:
+    """Recognize a four-column numbered answer card drawn with PDF vectors."""
+    horizontal = []
+    vertical = []
+    try:
+        for drawing in page.get_drawings():
+            for item in drawing.get("items", []):
+                if item[0] != "l":
+                    continue
+                a, b = item[1], item[2]
+                if abs(a.y - b.y) <= 0.7 and abs(a.x - b.x) > 40:
+                    horizontal.append((min(a.x, b.x), max(a.x, b.x), (a.y + b.y) / 2))
+                elif abs(a.x - b.x) <= 0.7 and abs(a.y - b.y) > 100:
+                    vertical.append(((a.x + b.x) / 2, min(a.y, b.y), max(a.y, b.y)))
+    except Exception:  # noqa: BLE001
+        return None
+
+    # Expect eight long vertical borders forming four equal answer boxes.
+    vertical.sort()
+    columns = []
+    for x, top, bottom in vertical:
+        if columns and abs(columns[-1][0] - x) <= 1.5:
+            columns[-1][1] = min(columns[-1][1], top)
+            columns[-1][2] = max(columns[-1][2], bottom)
+        else:
+            columns.append([x, top, bottom])
+    if len(columns) != 8:
+        return None
+    spans = [c[2] - c[1] for c in columns]
+    if max(spans) - min(spans) > 3 or min(spans) < 250:
+        return None
+    intervals = [(columns[j][0], columns[j + 1][0]) for j in range(0, 8, 2)]
+    widths = [x1 - x0 for x0, x1 in intervals]
+    if max(widths) - min(widths) > max(widths) * 0.12:
+        return None
+
+    # Each answer column must have matching horizontal boundaries at a
+    # consistent pitch. Requiring 10+ rows avoids classifying ordinary boxes.
+    row_levels = None
+    pitch = None
+    for x0, x1 in intervals:
+        ys = sorted(
+            y for lx0, lx1, y in horizontal
+            if abs(lx0 - x0) <= 1.5 and abs(lx1 - x1) <= 1.5
+        )
+        unique = []
+        for y in ys:
+            if not unique or abs(unique[-1] - y) > 1:
+                unique.append(y)
+        if len(unique) < 11:
+            return None
+        gaps = [b - a for a, b in zip(unique, unique[1:])]
+        median = sorted(gaps)[len(gaps) // 2]
+        if median < 8 or max(abs(g - median) for g in gaps) > 1.5:
+            return None
+        if row_levels is None:
+            row_levels, pitch = unique, median
+        elif len(unique) != len(row_levels) or any(abs(a - b) > 1.5 for a, b in zip(unique, row_levels)):
+            return None
+
+    if not row_levels or len(row_levels) - 1 > 100:
+        return None
+    numbers = []
+    for block in sorted(page.get_text("blocks"), key=lambda b: (b[1], b[0])):
+        if block[6] != 0:
+            continue
+        found = re.findall(r"(?<!\d)\d{3}(?!\d)", block[4])
+        if found:
+            numbers.extend(found)
+    row_count = len(row_levels) - 1
+    expected = row_count * 4
+    if len(numbers) != expected or not all(1 <= int(n) <= 999 for n in numbers):
+        return None
+    return {
+        "top": row_levels[0],
+        "bottom": row_levels[-1],
+        "numbers": [numbers[r * 4:(r + 1) * 4] for r in range(row_count)],
+    }
+
+
+def _add_answer_card_table(document: Any, numbers: List[List[str]], page_width: float) -> None:
+    """Write a compact editable 4-up answer grid to a Word document."""
+    from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+    from docx.shared import Pt
+
+    table = document.add_table(rows=len(numbers), cols=8)
+    table.style = "Table Grid"
+    table.autofit = False
+    usable_width = max(420.0, page_width - 64.0)
+    number_width = min(32.0, usable_width * 0.07)
+    answer_width = (usable_width - number_width * 4) / 4
+    for group in range(4):
+        table.columns[group * 2].width = Pt(number_width)
+        table.columns[group * 2 + 1].width = Pt(answer_width)
+    for row_index, row_numbers in enumerate(numbers):
+        row = table.rows[row_index]
+        row.height = Pt(19.8)
+        for group, number in enumerate(row_numbers):
+            for offset, value in ((0, number), (1, "")):
+                cell = row.cells[group * 2 + offset]
+                cell.width = Pt(number_width if offset == 0 else answer_width)
+                cell.text = value
+                cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+                for paragraph in cell.paragraphs:
+                    paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER if offset == 0 else WD_ALIGN_PARAGRAPH.LEFT
+                    paragraph.paragraph_format.space_after = Pt(0)
+                    paragraph.paragraph_format.space_before = Pt(0)
+                    for run in paragraph.runs:
+                        run.font.size = Pt(8)
+        tr_pr = row._tr.get_or_add_trPr()
+        cant_split = OxmlElement("w:cantSplit")
+        tr_pr.append(cant_split)
+
+    # Explicit cell margins keep the answer area usable while avoiding an
+    # oversized Word table that would wrap the last two columns.
+    for row in table.rows:
+        for cell in row.cells:
+            tc_pr = cell._tc.get_or_add_tcPr()
+            margins = OxmlElement("w:tcMar")
+            for side, value in (("top", "20"), ("bottom", "20"), ("start", "35"), ("end", "35")):
+                node = OxmlElement(f"w:{side}")
+                node.set(qn("w:w"), value)
+                node.set(qn("w:type"), "dxa")
+                margins.append(node)
+            tc_pr.append(margins)
 
 
 def _word_text(
